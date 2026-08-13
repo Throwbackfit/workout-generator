@@ -76,7 +76,13 @@
   .seg button:last-child{ border-right:none; }
   .seg button.active{ background:var(--blue); color:#fff; }
   .seg.red button.active{ background:var(--red); }
-  .seg-4 button{ font-size:11.5px; padding:8px 3px; }
+  .seg-4{ flex-wrap:wrap; }
+  .seg-4 button{ font-size:11px; padding:8px 2px; flex:1 1 33%; }
+  .lp-note{ display:none; margin-top:8px; font-size:11.5px; color:#8a5a1d;
+            background:#fdf7e9; border:1px solid #f0e0bd; border-radius:6px; padding:6px 9px; }
+  .lp-note.show{ display:block; }
+  .badge.cat-Linchpin{ color:#c2410c; border-color:#f7d3bd; background:#fef3ec; }
+  .src-link{ font-size:11.5px; color:var(--blue); text-decoration:underline; }
   .cf-cats{ display:none; margin-top:10px; }
   .cf-cats.show{ display:block; }
   .cf-cats-label{ display:block; font-size:11.5px; color:var(--muted); margin-bottom:6px; }
@@ -244,7 +250,9 @@
         <button type="button" data-val="log">My log</button>
         <button type="button" data-val="novel">Brand new</button>
         <button type="button" data-val="crossfit">CrossFit</button>
+        <button type="button" data-val="linchpin">Linchpin</button>
       </div>
+      <div class="lp-note" id="lpNote">Sign in to sync to load your Linchpin library.</div>
       <div class="cf-cats" id="cfCats">
         <span class="cf-cats-label">Which benchmarks?</span>
         <div class="checkbox-grid" id="cfCatBoxes"></div>
@@ -364,6 +372,10 @@ const CROSSFIT = [{"id":"cf-amanda","name":"Amanda","category":"Girl","format":"
 
 const exerciseByName = new Map(EXERCISES.map(e => [e.name, e]));
 
+// Externally sourced WODs (Linchpin) live in Supabase, not in this file.
+// Loaded on sign-in. Empty until then.
+let LINCHPIN = [];
+
 const FORMAT_COUNTS = (() => {
   const c = {}; WORKOUTS.forEach(w => { c[w.format] = (c[w.format]||0)+1; }); return c;
 })();
@@ -382,6 +394,7 @@ const state = {
   include:[], exclude:[],
   shownLogged:new Set(),
   shownCF:new Set(),
+  shownLP:new Set(),
   cfCats:new Set(['Girl','Hero','Open','Benchmark']),
   tab:'suggestions',
   lastCards:[],
@@ -493,7 +506,7 @@ const cloud = (function(){
       const { data } = await sb.auth.getSession();
       user = data && data.session ? data.session.user : null;
       renderAuthUI();
-      if(user) await pull();
+      if(user){ await pull(); await loadWods(); }
       sb.auth.onAuthStateChange(async (_evt, session)=>{
         const wasUser = user;
         user = session ? session.user : null;
@@ -502,6 +515,7 @@ const cloud = (function(){
           if(panelEl()) panelEl().classList.remove('open');
           setMsg('');
           await pull();
+          await loadWods();
         }
       });
       subscribeRealtime();
@@ -537,6 +551,30 @@ const cloud = (function(){
     }catch(err){
       console.warn('Favorites pull failed:', err);
       setStatus('Sync error — saved on this device', false);
+    }
+  }
+
+  // Pull the externally sourced WOD library (Linchpin). Personal use,
+  // stored in your own database rather than shipped in this file.
+  async function loadWods(){
+    if(!ready || !user) return;
+    try{
+      const { data, error } = await sb.from('wods')
+        .select('id,source,source_url,name,format,partner,lines,exercises,duration_min,needs_gear')
+        .order('wod_date', {ascending:false});
+      if(error) throw error;
+      LINCHPIN = (data||[]).map(r=>({
+        id: r.id, source: r.source, source_url: r.source_url, name: r.name,
+        format: r.format, partner: !!r.partner,
+        lines: Array.isArray(r.lines) ? r.lines : JSON.parse(r.lines||'[]'),
+        exercises: Array.isArray(r.exercises) ? r.exercises : JSON.parse(r.exercises||'[]'),
+        duration_min: r.duration_min,
+        needs_gear: Array.isArray(r.needs_gear) ? r.needs_gear : JSON.parse(r.needs_gear||'[]'),
+      }));
+      updateLpNote();
+    }catch(err){
+      console.warn('WOD library not loaded:', err);
+      updateLpNote();
     }
   }
 
@@ -591,7 +629,7 @@ const cloud = (function(){
   return {
     get enabled(){ return enabled; },
     get signedIn(){ return !!user; },
-    init, pull, add, remove, signIn, signOut, renderAuthUI, setMsg
+    init, pull, loadWods, add, remove, signIn, signOut, renderAuthUI, setMsg
   };
 })();
 
@@ -629,8 +667,18 @@ const sourceSeg = document.getElementById('sourceSeg');
     [...sourceSeg.children].forEach(c=>c.classList.remove('active'));
     b.classList.add('active');
     document.getElementById('cfCats').classList.toggle('show', state.source==='crossfit');
+    updateLpNote();
   };
 });
+function updateLpNote(){
+  const el = document.getElementById('lpNote');
+  if(!el) return;
+  const show = state.source==='linchpin' && LINCHPIN.length===0;
+  el.classList.toggle('show', show);
+  el.textContent = cloud.signedIn
+    ? 'Your Linchpin library is empty. Load it in Supabase and reload this page.'
+    : 'Sign in to sync to load your Linchpin library.';
+}
 
 // CrossFit category pickers
 const CF_CATS = [['Girl','The Girls'],['Hero','Hero WODs'],['Open','Open'],['Benchmark','Classics']];
@@ -718,7 +766,7 @@ document.getElementById('resetBtn').addEventListener('click', ()=>{
   state.source='mix'; state.timeMin=null; state.timeMax=null; state.structure='any'; state.intervalCount=null;
   state.partnerSolo='any'; state.formats=new Set(); state.bodyFocus='any';
   state.include=[]; state.exclude=[]; state.shownLogged=new Set(); state.lastCards=[];
-  state.shownCF=new Set(); state.cfCats=new Set(['Girl','Hero','Open','Benchmark']);
+  state.shownCF=new Set(); state.shownLP=new Set(); state.cfCats=new Set(['Girl','Hero','Open','Benchmark']);
   document.querySelectorAll('#cfCatBoxes input').forEach(cb=>cb.checked=true);
   document.getElementById('cfCats').classList.remove('show');
   document.getElementById('timeMin').value=''; document.getElementById('timeMax').value='';
@@ -1051,6 +1099,51 @@ function cfToCard(w){
   };
 }
 
+// ---------- Linchpin library (from Supabase) ----------
+function lpMatches(w){
+  const d = w.duration_min;
+  if(state.timeMin!=null && d<state.timeMin) return false;
+  if(state.timeMax!=null && d>state.timeMax) return false;
+  if(state.structure==='intervals') return false;   // all stored as continuous
+  if(state.partnerSolo==='partner' && !w.partner) return false;
+  if(state.partnerSolo==='solo'    &&  w.partner) return false;
+  if(state.partnerSolo==='any'     &&  w.partner) return false;
+  if(state.formats.size>0 && !state.formats.has(w.format)) return false;
+  if(state.bodyFocus!=='any'){
+    let u=0,l=0,f=0;
+    (w.exercises||[]).forEach(n=>{
+      const m=exerciseByName.get(n); const bf=m?m.body_focus:'full';
+      if(bf==='upper')u++; else if(bf==='lower')l++; else f++;
+    });
+    if(state.bodyFocus==='upper' && !(u>0 && u>=l)) return false;
+    if(state.bodyFocus==='lower' && !(l>0 && l>=u)) return false;
+    if(state.bodyFocus==='full'  && !(f>0 || (u>0&&l>0))) return false;
+  }
+  const names=new Set(w.exercises||[]);
+  if(state.include.length>0 && !state.include.some(n=>names.has(n))) return false;
+  if(state.exclude.length>0){
+    if([...names].some(n=>isExcluded(n,state.exclude))) return false;
+    if(rawTextExcluded((w.lines||[]).join(' \n '), state.exclude)) return false;
+  }
+  return true;
+}
+function lpToCard(w){
+  return {
+    key: 'lp-' + w.id,
+    kind: 'crossfit',
+    category: 'Linchpin',
+    title: w.name,
+    badges: [w.format, 'Continuous', w.partner?'Partner':'Solo', '~' + w.duration_min + ' min'],
+    lines: w.lines || [],
+    dedication: null,
+    gear: (w.needs_gear && w.needs_gear.length) ? w.needs_gear.join(' · ') : null,
+    sourceUrl: w.source_url || null,
+    sections: [{label:null, items: w.lines || []}],
+    raw_text: null,
+    note: null
+  };
+}
+
 function loggedToCard(w){
   return {
     key: 'log-' + w.id,
@@ -1068,6 +1161,16 @@ function loggedToCard(w){
 
 function buildSuggestions(n){
   n = n || 5;
+
+  if(state.source==='linchpin'){
+    const pool = LINCHPIN.filter(lpMatches);
+    const unshown = pool.filter(w=>!state.shownLP.has(w.id));
+    let src = unshown.length ? unshown : pool;
+    if(!unshown.length) state.shownLP.clear();
+    const picked = pickN(src, Math.min(n, src.length));
+    picked.forEach(w=>state.shownLP.add(w.id));
+    return {cards: picked.map(lpToCard), matchCount: pool.length};
+  }
 
   if(state.source==='crossfit'){
     const pool = CROSSFIT.filter(cfMatches);
@@ -1133,7 +1236,8 @@ function renderCard(card, opts){
     src.className = 'badge cat-' + (card.category||'Benchmark');
     src.textContent = card.category==='Girl' ? 'The Girls'
                     : card.category==='Hero' ? 'Hero WOD'
-                    : card.category==='Open' ? 'Open' : 'Classic';
+                    : card.category==='Open' ? 'Open'
+                    : card.category==='Linchpin' ? 'Linchpin' : 'Classic';
   } else {
     src.className = 'badge '+(card.kind==='logged'?'src-log':'src-new');
     src.textContent = card.kind==='logged' ? 'From your log' : 'Brand new';
@@ -1164,6 +1268,12 @@ function renderCard(card, opts){
       const g=document.createElement('div'); g.className='gear-note';
       g.textContent='Heads up: ' + card.gear;
       el.appendChild(g);
+    }
+    if(card.sourceUrl){
+      const a=document.createElement('a');
+      a.className='src-link'; a.href=card.sourceUrl; a.target='_blank'; a.rel='noopener';
+      a.textContent='View on crossfitlinchpin.com';
+      el.appendChild(a);
     }
   } else {
     card.sections.forEach(sec=>{
@@ -1201,7 +1311,9 @@ function renderSuggestions(){
 
   if(!cards.length){
     summary.textContent='';
-    area.innerHTML = state.source==='crossfit'
+    area.innerHTML = state.source==='linchpin'
+      ? '<div class="empty-state">No Linchpin workouts match those specs.' + (LINCHPIN.length? ' Try widening a filter.' : ' Sign in to sync to load the library.') + '</div>'
+      : state.source==='crossfit'
       ? '<div class="empty-state">No benchmark WODs match those specs. Try widening the time range or format, or turning more categories back on.</div>'
       : '<div class="empty-state">No workouts in your log match those specs. Try widening a filter, or switch source to <strong>Brand new</strong>.</div>';
     return;
@@ -1210,8 +1322,9 @@ function renderSuggestions(){
   cards.forEach(c=>grid.appendChild(renderCard(c)));
   area.appendChild(grid);
 
-  if(state.source==='crossfit'){
-    summary.textContent = matchCount + ' benchmark WOD' + (matchCount===1?'':'s') +
+  if(state.source==='crossfit' || state.source==='linchpin'){
+    const what = state.source==='crossfit' ? 'benchmark WOD' : 'Linchpin workout';
+    summary.textContent = matchCount + ' ' + what + (matchCount===1?'':'s') +
       ' match these specs. Hit Regenerate for more.';
     return;
   }
